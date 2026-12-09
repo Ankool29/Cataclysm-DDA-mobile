@@ -3033,6 +3033,16 @@ void options_manager::add_options_android()
                                         to_translation( "Android Gestures Options" ),
                                         to_translation( "Options regarding Android gestures." ) ),
     [&]( const std::string & page_id ) {
+        add( "ANDROID_TAP_AS_CLICK", page_id, to_translation( "Tap acts as a mouse click" ),
+             to_translation( "If true, a single tap clicks where you touch: pick a menu entry, walk to a tile on the map, aim at a tile (tap it again to fire).  Falls back to the tap key when the screen doesn't support clicks." ),
+             true
+           );
+
+        add( "ANDROID_LONG_PRESS_EXAMINE", page_id, to_translation( "Long press examines" ),
+             to_translation( "If true, a long press without moving acts as a right click: on the map it examines or picks up at that tile.  If false, holding repeats the tap key." ),
+             true
+           );
+
         add( "ANDROID_TAP_KEY", page_id, to_translation( "Tap key (in-game)" ),
              to_translation( "The key to press when tapping during gameplay." ),
              ".", 1

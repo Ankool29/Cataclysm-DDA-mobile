@@ -2579,6 +2579,19 @@ target_handler::trajectory target_ui::run()
             action = ctxt.handle_input( timeout );
         }
 
+#if defined(__ANDROID__)
+        // Mobile : une tape sur la case déjà visée confirme le tir / l'action
+        if( action == "SELECT" && get_option<bool>( "ANDROID_TAP_AS_CLICK" ) ) {
+            std::optional<tripoint> tap = ctxt.get_coordinates( g->w_terrain, g->ter_view_p.xy() );
+            if( tap ) {
+                tap->z = you->pos().z + you->view_offset.z;
+                if( *tap == dst && dst != src ) {
+                    action = "FIRE";
+                }
+            }
+        }
+#endif
+
         // If an aiming mode is selected, use "*_SHOT" instead of "FIRE"
         if( mode == TargetMode::Fire && action == "FIRE" && aim_mode->has_threshold ) {
             action = aim_mode->action;

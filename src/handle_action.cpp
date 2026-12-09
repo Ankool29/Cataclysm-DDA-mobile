@@ -3062,6 +3062,18 @@ bool game::handle_action()
             }
             mouse_target = mouse_pos;
 
+#if defined(__ANDROID__)
+            // Mobile : tape sur soi = attendre, tape sur une case voisine = s'y déplacer / attaquer
+            const int tap_dist = square_dist( mouse_target->xy(), player_character.pos().xy() );
+            if( act == ACTION_SELECT && destination_preview.empty() && tap_dist <= 1 ) {
+                if( tap_dist == 0 ) {
+                    act = ACTION_PAUSE;
+                } else {
+                    const tripoint delta( mouse_target->xy() - player_character.pos().xy(), 0 );
+                    act = get_movement_action_from_delta( delta, iso_rotate::yes );
+                }
+            } else
+#endif
             if( act == ACTION_SELECT ) {
                 // Note: The following has the potential side effect of
                 // setting auto-move destination state in addition to setting

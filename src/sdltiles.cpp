@@ -1977,6 +1977,12 @@ static bool is_two_finger_touch = false;
 // did this touch start on a quick shortcut?
 static bool is_quick_shortcut_touch = false;
 static bool quick_shortcuts_toggle_handled = false;
+// Mobile : position (en pixels) de la dernière tape simple, pour la convertir en clic
+static point last_tap_pos;
+// Mobile : position à appliquer à l'événement souris synthétisé par une tape / un appui long
+static std::optional<point> android_touch_mouse_pos;
+// Mobile : l'appui long en cours a déjà déclenché son clic droit
+static bool long_press_fired = false;
 // the current finger repeat delay - will be somewhere between the min/max values depending on user input
 uint32_t finger_repeat_delay = 500;
 // should we make sure the sdl surface is visible? set to true whenever the SDL window is shown.
@@ -2641,7 +2647,16 @@ void handle_finger_input( uint32_t ticks )
             ( get_option<int>( "ANDROID_INITIAL_DELAY" ) ) ) {
             // Single tap (repeat) - held, so always treat this as a tap
             // We only allow repeats for waiting, not confirming in menus as that's a bit silly
-            if( is_default_mode ) {
+            if( get_option<bool>( "ANDROID_LONG_PRESS_EXAMINE" ) &&
+                touch_input_context.is_action_registered( "SEC_SELECT" ) ) {
+                // Mobile : appui long = clic droit (examiner / ramasser sur la carte), une seule fois
+                if( !long_press_fired ) {
+                    long_press_fired = true;
+                    last_input = input_event( MouseInput::RightButtonReleased, input_event_t::mouse );
+                    android_touch_mouse_pos = point( static_cast<int>( finger_down_x ),
+                                                     static_cast<int>( finger_down_y ) );
+                }
+            } else if( is_default_mode ) {
                 last_input = input_event( get_key_event_from_string( get_option<std::string>( "ANDROID_TAP_KEY" ) ),
                                           input_event_t::keyboard_char );
             }
@@ -2654,6 +2669,7 @@ void handle_finger_input( uint32_t ticks )
             } else {
                 // First tap detected, waiting to decide whether it's a single or a double tap input
                 last_tap_time = ticks;
+                last_tap_pos = point( static_cast<int>( finger_down_x ), static_cast<int>( finger_down_y ) );
             }
         }
     }
@@ -3014,8 +3030,15 @@ static void CheckMessages()
             ( get_option<int>( "ANDROID_INITIAL_DELAY" ) ) ) {
             // Single tap
             last_tap_time = ticks;
-            last_input = input_event( is_default_mode ? get_key_event_from_string(
-                                          get_option<std::string>( "ANDROID_TAP_KEY" ) ) : '\n', input_event_t::keyboard_char );
+            if( get_option<bool>( "ANDROID_TAP_AS_CLICK" ) &&
+                touch_input_context.is_action_registered( "SELECT" ) ) {
+                // Mobile : la tape devient un clic gauche à l'endroit touché
+                last_input = input_event( MouseInput::LeftButtonReleased, input_event_t::mouse );
+                android_touch_mouse_pos = last_tap_pos;
+            } else {
+                last_input = input_event( is_default_mode ? get_key_event_from_string(
+                                              get_option<std::string>( "ANDROID_TAP_KEY" ) ) : '\n', input_event_t::keyboard_char );
+            }
             last_tap_time = 0;
             return;
         }
@@ -3372,6 +3395,7 @@ static void CheckMessages()
                     finger_down_y = finger_curr_y = ev.tfinger.y * WindowHeight;
                     finger_down_time = ticks;
                     finger_repeat_time = 0;
+                    long_press_fired = false;
                     is_quick_shortcut_touch = get_quick_shortcut_under_finger() != NULL;
                     if( !is_quick_shortcut_touch ) {
                         update_finger_repeat_delay();
@@ -3881,6 +3905,15 @@ input_event input_manager::get_input_event( const keyboard_mode preferred_keyboa
     }
 
     SDL_GetMouseState( &last_input.mouse_pos.x, &last_input.mouse_pos.y );
+#if defined(__ANDROID__)
+    // Mobile : un clic synthétisé depuis une tape porte la position du doigt
+    if( android_touch_mouse_pos ) {
+        if( last_input.type == input_event_t::mouse ) {
+            last_input.mouse_pos = *android_touch_mouse_pos;
+        }
+        android_touch_mouse_pos.reset();
+    }
+#endif
     if( last_input.type == input_event_t::keyboard_char ) {
         previously_pressed_key = last_input.get_first_input();
 #if defined(__ANDROID__)
