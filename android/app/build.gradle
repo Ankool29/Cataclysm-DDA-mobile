@@ -306,6 +306,12 @@ android {
             applicationIdSuffix ".experimental"
             resValue "string", "app_name", "Cataclysm DDA (experimental)"
         }
+        mobile {
+            // Fork Ankool29 : s'installe à côté de la version officielle
+            dimension "version"
+            applicationIdSuffix ".mobile"
+            resValue "string", "app_name", "Cataclysm DDA Mobile"
+        }
     }
 
     signingConfigs {
@@ -340,6 +346,9 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
             if (signingConfigs.hasProperty("release")) {
                 signingConfig signingConfigs.release
+            } else {
+                // Sans clé : APK quand même installable (clé de debug)
+                signingConfig signingConfigs.debug
             }
             externalNativeBuild {
                 ndkBuild {

@@ -1,0 +1,93 @@
+name: APK Android (mobile)
+
+# Compile l'APK arm64 de la branche "mobile" et le publie en Release
+# (téléchargeable directement depuis le téléphone).
+on:
+  push:
+    branches: [mobile]
+    paths:
+      - 'src/**'
+      - 'android/**'
+      - 'data/**'
+      - 'gfx/**'
+      - '.github/workflows/android-mobile.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: android-mobile
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Libérer de l'espace disque
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          df -h /
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '11'
+          distribution: 'temurin'
+
+      - name: Dépendances
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gettext
+
+      - name: ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: android-mobile-arm64
+          max-size: 2G
+
+      - name: Clé de signature (fixe, pour mettre à jour sans désinstaller)
+        working-directory: ./android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::warning::Secret KEYSTORE_PASSWORD absent : APK signé avec une clé jetable (désinstaller avant chaque mise à jour)."
+            exit 0
+          fi
+          gpg --batch --pinentry-mode loopback --passphrase "$KEYSTORE_PASSWORD" \
+            -d mobile.keystore.gpg > mobile.keystore
+          {
+            echo "storeFile=../mobile.keystore"
+            echo "storePassword=$KEYSTORE_PASSWORD"
+            echo "keyAlias=cddamobile"
+            echo "keyPassword=$KEYSTORE_PASSWORD"
+          } > keystore.properties
+
+      - name: Compiler l'APK arm64
+        working-directory: ./android
+        env:
+          NDK_CCACHE: ccache
+        run: |
+          export UPSTREAM_BUILD_NUMBER="$((20000 + ${{ github.run_number }}))"
+          chmod +x gradlew
+          ./gradlew -Pj=$(nproc) -Pabi_arm_32=false -Plocalize=true \
+            -Poverride_version="0.H-mobile-${{ github.run_number }}" \
+            assembleMobileRelease
+          mkdir -p ../out
+          mv ./app/build/outputs/apk/mobile/release/*.apk ../out/cdda-mobile-${{ github.run_number }}.apk
+
+      - name: Publier la Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="mobile-${{ github.run_number }}"
+          gh release create "$TAG" out/*.apk \
+            --target "${{ github.sha }}" \
+            --title "CDDA Mobile #${{ github.run_number }}" \
+            --notes "APK arm64 compilé depuis $(git log -1 --pretty=%s)" \
+            --latest
