@@ -88,8 +88,13 @@
 #include <jni.h>
 
 #include "action.h"
+#include "character.h"
 #include "inventory.h"
+#include "item.h"
+#include "item_location.h"
 #include "map.h"
+#include "mapdata.h"
+#include "system_locale.h"
 #include "vehicle.h"
 #include "vpart_position.h"
 #include "worldfactory.h"
@@ -2019,6 +2024,8 @@ float android_get_display_density()
     return ans;
 }
 
+static bool use_android_action_bar();
+
 // given the active quick shortcuts, returns the dimensions of each quick shortcut button.
 void get_quick_shortcut_dimensions( quick_shortcuts_t &qsl, float &border, float &width,
                                     float &height )
@@ -2037,6 +2044,11 @@ void get_quick_shortcut_dimensions( quick_shortcuts_t &qsl, float &border, float
         if( width < min_width ) {
             width = min_width;
         }
+    }
+    if( use_android_action_bar() && !qsl.empty() &&
+        touch_input_context.get_category() == "DEFAULTMODE" ) {
+        // Mobile : la barre de jeu occupe toute la largeur, boutons égaux
+        width = usable_window_width / qsl.size();
     }
     width = std::floor( width );
     height = std::floor( screen_density_scale * get_option<int>( "ANDROID_SHORTCUT_HEIGHT" ) );
@@ -2305,6 +2317,126 @@ void draw_terminal_size_preview()
 }
 
 // Draw quick shortcuts on top of the game view
+// ---------------------------------------------------------------------------
+// Mobile : barre d'actions nommées
+// ---------------------------------------------------------------------------
+
+static bool android_ui_is_french()
+{
+    static int cached = -1;
+    if( cached < 0 ) {
+        std::string lang = get_option<std::string>( "USE_LANG" );
+        if( lang.empty() ) {
+            lang = SystemLocale::Language().value_or( "en" );
+        }
+        cached = lang.rfind( "fr", 0 ) == 0 ? 1 : 0;
+    }
+    return cached == 1;
+}
+
+// Coupe une étiquette trop longue en deux lignes, à l'espace le plus proche du milieu
+static std::vector<std::string> split_shortcut_label( const std::string &label )
+{
+    if( utf8_width( label ) <= 9 ) {
+        return { label };
+    }
+    const size_t mid = label.size() / 2;
+    size_t best = std::string::npos;
+    for( size_t i = 0; i < label.size(); ++i ) {
+        if( label[i] == ' ' && ( best == std::string::npos ||
+                                 std::abs( static_cast<long>( i ) - static_cast<long>( mid ) ) <
+                                 std::abs( static_cast<long>( best ) - static_cast<long>( mid ) ) ) ) {
+            best = i;
+        }
+    }
+    if( best == std::string::npos ) {
+        return { label };
+    }
+    return { label.substr( 0, best ), label.substr( best + 1 ) };
+}
+
+static bool use_android_action_bar()
+{
+    return get_option<bool>( "ANDROID_ACTION_BAR" );
+}
+
+// Reconstruit la barre de jeu : actions fixes + actions selon la situation
+static void build_gameplay_action_bar( quick_shortcuts_t &qsl )
+{
+    const bool fr = android_ui_is_french();
+    std::vector<std::pair<action_id, std::string>> wanted;
+    wanted.emplace_back( ACTION_ACTIONMENU, fr ? "Toutes actions" : "All actions" );
+    wanted.emplace_back( ACTION_INVENTORY, fr ? "Inventaire" : "Inventory" );
+
+    if( g ) {
+        Character &you = get_player_character();
+        map &here = get_map();
+        const tripoint pos = you.pos();
+
+        // Objets au sol / cadavre
+        bool has_items = here.has_items( pos );
+        bool has_corpse = false;
+        if( has_items ) {
+            for( const item &it : here.i_at( pos ) ) {
+                if( it.is_corpse() ) {
+                    has_corpse = true;
+                    break;
+                }
+            }
+            wanted.emplace_back( ACTION_PICKUP, fr ? "Ramasser" : "Pick up" );
+        }
+        if( has_corpse ) {
+            wanted.emplace_back( ACTION_BUTCHER, fr ? "Dépecer" : "Butcher" );
+        }
+        // Escaliers
+        if( here.has_flag( ter_furn_flag::TFLAG_GOES_UP, pos ) ) {
+            wanted.emplace_back( ACTION_MOVE_UP, fr ? "Monter" : "Go up" );
+        }
+        if( here.has_flag( ter_furn_flag::TFLAG_GOES_DOWN, pos ) ) {
+            wanted.emplace_back( ACTION_MOVE_DOWN, fr ? "Descendre" : "Go down" );
+        }
+        // Véhicule
+        const optional_vpart_position vp = here.veh_at( pos );
+        if( vp && vp.part_with_feature( "CONTROLS", true ) ) {
+            wanted.emplace_back( ACTION_CONTROL_VEHICLE, fr ? "Conduire" : "Drive" );
+        }
+        // Arme à feu en main
+        const item_location weapon = you.get_wielded_item();
+        if( weapon && weapon->is_gun() ) {
+            wanted.emplace_back( ACTION_FIRE, fr ? "Tirer" : "Fire" );
+            wanted.emplace_back( ACTION_RELOAD_ITEM, fr ? "Recharger" : "Reload" );
+        }
+    }
+
+    wanted.emplace_back( ACTION_CRAFT, fr ? "Fabriquer" : "Craft" );
+    wanted.emplace_back( ACTION_MAP, fr ? "Carte" : "Map" );
+    wanted.emplace_back( ACTION_WAIT, fr ? "Attendre" : "Wait" );
+
+    qsl.clear();
+    for( const auto &w : wanted ) {
+        int key = choose_best_key_for_action( action_ident( w.first ), "DEFAULTMODE" );
+        if( key <= 0 ) {
+            // Touches par défaut si la recherche échoue (liaisons "keyboard_any")
+            switch( w.first ) {
+                case ACTION_ACTIONMENU:
+                    key = '\n';
+                    break;
+                case ACTION_RELOAD_ITEM:
+                    key = 'r';
+                    break;
+                default:
+                    break;
+            }
+        }
+        if( key <= 0 ) {
+            continue;
+        }
+        input_event ev( key, input_event_t::keyboard_char );
+        ev.text = w.second;
+        qsl.push_back( ev );
+    }
+}
+
 void draw_quick_shortcuts()
 {
 
@@ -2320,7 +2452,9 @@ void draw_quick_shortcuts()
     std::string &category = touch_input_context.get_category();
     bool is_default_mode = category == "DEFAULTMODE";
     quick_shortcuts_t &qsl = quick_shortcuts_map[get_quick_shortcut_name( category )];
-    if( qsl.empty() || !touch_input_context.get_registered_manual_keys().empty() ) {
+    if( is_default_mode && use_android_action_bar() ) {
+        build_gameplay_action_bar( qsl );
+    } else if( qsl.empty() || !touch_input_context.get_registered_manual_keys().empty() ) {
         if( category == "DEFAULTMODE" ) {
             const std::string default_gameplay_shortcuts =
                 get_option<std::string>( "ANDROID_SHORTCUT_DEFAULTS" );
@@ -2379,10 +2513,27 @@ void draw_quick_shortcuts()
         float default_text_scale = std::floor( 0.75f * ( height /
                                                font->height ) ); // default for single character strings
         float text_scale = default_text_scale;
+        if( ( text.empty() || text == " " ) && use_android_action_bar() ) {
+            // Mobile : afficher le nom de l'action plutôt que la touche
+            std::string name = touch_input_context.get_action_name(
+                                   touch_input_context.input_to_action( event ) );
+            if( name == "ERROR" || name.empty() ) {
+                name = touch_input_context.get_action_name_for_manual_key( key );
+            }
+            if( name != "ERROR" && name != "none" && !name.empty() ) {
+                text = remove_color_tags( name );
+            }
+        }
         if( text.empty() || text == " " ) {
             text = inp_mngr.get_keyname( key, event.type );
-            text_scale = std::min( text_scale, 0.75f * ( width / ( font->width * utf8_width( text ) ) ) );
         }
+        const std::vector<std::string> label_lines = split_shortcut_label( text );
+        int label_width = 1;
+        for( const std::string &l : label_lines ) {
+            label_width = std::max( label_width, utf8_width( l ) );
+        }
+        text_scale = std::min( text_scale, 0.85f * ( width / ( font->width * label_width ) ) );
+        text_scale = std::min( text_scale, 0.8f * ( height / ( font->height * label_lines.size() ) ) );
         hovered = is_quick_shortcut_touch && hovered_quick_shortcut == &event;
         show_hint = hovered &&
                     SDL_GetTicks() - finger_down_time > static_cast<uint32_t>
@@ -2451,29 +2602,37 @@ void draw_quick_shortcuts()
         SetRenderDrawBlendMode( renderer, SDL_BLENDMODE_NONE );
         SDL_RenderSetScale( renderer.get(), text_scale, text_scale );
         int text_x, text_y;
-        if( shortcut_right ) {
-            text_x = ( WindowWidth - ( i + 0.5f ) * width - ( font->width * utf8_width(
-                           text ) ) * text_scale * 0.5f ) / text_scale;
-        } else {
-            text_x = ( ( i + 0.5f ) * width - ( font->width * utf8_width( text ) ) * text_scale * 0.5f ) /
+        const float block_h = font->height * text_scale * label_lines.size();
+        for( size_t li = 0; li < label_lines.size(); ++li ) {
+            const std::string &line = label_lines[li];
+            if( shortcut_right ) {
+                text_x = ( WindowWidth - ( i + 0.5f ) * width - ( font->width * utf8_width(
+                               line ) ) * text_scale * 0.5f ) / text_scale;
+            } else {
+                text_x = ( ( i + 0.5f ) * width - ( font->width * utf8_width( line ) ) * text_scale * 0.5f ) /
+                         text_scale;
+            }
+            text_y = ( WindowHeight - ( height + block_h ) * 0.5f + li * font->height * text_scale ) /
                      text_scale;
+            font->OutputChar( renderer, geometry, line, point( text_x + 1, text_y + 1 ), 0,
+                              get_option<int>( "ANDROID_SHORTCUT_OPACITY_SHADOW" ) * 0.01f );
+            font->OutputChar( renderer, geometry, line, point( text_x, text_y ),
+                              get_option<int>( "ANDROID_SHORTCUT_COLOR" ),
+                              get_option<int>( "ANDROID_SHORTCUT_OPACITY_FG" ) * 0.01f );
+            if( hovered ) {
+                // draw a second button hovering above the first one
+                font->OutputChar( renderer, geometry, line,
+                                  point( text_x, text_y - ( height * 1.2f / text_scale ) ),
+                                  get_option<int>( "ANDROID_SHORTCUT_COLOR" ) );
+            }
         }
-        // TODO use draw_string instead
-        text_y = ( WindowHeight - ( height + font->height * text_scale ) * 0.5f ) / text_scale;
-        font->OutputChar( renderer, geometry, text, point( text_x + 1, text_y + 1 ), 0,
-                          get_option<int>( "ANDROID_SHORTCUT_OPACITY_SHADOW" ) * 0.01f );
-        font->OutputChar( renderer, geometry, text, point( text_x, text_y ),
-                          get_option<int>( "ANDROID_SHORTCUT_COLOR" ),
-                          get_option<int>( "ANDROID_SHORTCUT_OPACITY_FG" ) * 0.01f );
         if( hovered ) {
-            // draw a second button hovering above the first one
-            font->OutputChar( renderer, geometry, text,
-                              point( text_x, text_y - ( height * 1.2f / text_scale ) ),
-                              get_option<int>( "ANDROID_SHORTCUT_COLOR" ) );
             if( show_hint ) {
                 // draw hint text
                 text_scale = default_text_scale;
-                hint_text = text + " " + hint_text;
+                if( hint_text != text ) {
+                    hint_text = text + " : " + hint_text;
+                }
                 hint_text = remove_color_tags( hint_text );
                 const float safe_margin = 0.9f;
                 int hint_length = utf8_width( hint_text );
@@ -3417,6 +3576,8 @@ static void CheckMessages()
                         input_event *quick_shortcut = get_quick_shortcut_under_finger();
                         if( quick_shortcut ) {
                             last_input = *quick_shortcut;
+                            // Mobile : l'étiquette affichée n'est pas du texte saisi
+                            last_input.text.clear();
                             if( get_option<bool>( "ANDROID_SHORTCUT_MOVE_FRONT" ) ) {
                                 quick_shortcuts_t &qsl = quick_shortcuts_map[get_quick_shortcut_name(
                                                              touch_input_context.get_category() )];

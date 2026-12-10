@@ -3033,6 +3033,11 @@ void options_manager::add_options_android()
                                         to_translation( "Android Gestures Options" ),
                                         to_translation( "Options regarding Android gestures." ) ),
     [&]( const std::string & page_id ) {
+        add( "ANDROID_ACTION_BAR", page_id, to_translation( "Named action bar" ),
+             to_translation( "If true, the shortcut bar shows action names instead of keys, and in-game it becomes a full-width action bar whose buttons change with the situation (pick up, stairs, butcher, fire, reload...)." ),
+             true
+           );
+
         add( "ANDROID_TAP_AS_CLICK", page_id, to_translation( "Tap acts as a mouse click" ),
              to_translation( "If true, a single tap clicks where you touch: pick a menu entry, walk to a tile on the map, aim at a tile (tap it again to fire).  Falls back to the tap key when the screen doesn't support clicks." ),
              true
