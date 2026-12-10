@@ -3909,7 +3909,17 @@ input_event input_manager::get_input_event( const keyboard_mode preferred_keyboa
     // Mobile : un clic synthétisé depuis une tape porte la position du doigt
     if( android_touch_mouse_pos ) {
         if( last_input.type == input_event_t::mouse ) {
-            last_input.mouse_pos = *android_touch_mouse_pos;
+            // Le terminal est rendu dans un tampon étiré (et centré) sur l'écran :
+            // on convertit la position du doigt (pixels écran) en pixels du tampon.
+            const int buf_w = TERMINAL_WIDTH * fontwidth;
+            const int buf_h = TERMINAL_HEIGHT * fontheight;
+            const SDL_Rect r = get_android_render_rect( buf_w, buf_h );
+            point p = *android_touch_mouse_pos;
+            if( r.w > 0 && r.h > 0 ) {
+                p.x = static_cast<int>( ( p.x - r.x ) * static_cast<float>( buf_w ) / r.w );
+                p.y = static_cast<int>( ( p.y - r.y ) * static_cast<float>( buf_h ) / r.h );
+            }
+            last_input.mouse_pos = p;
         }
         android_touch_mouse_pos.reset();
     }
