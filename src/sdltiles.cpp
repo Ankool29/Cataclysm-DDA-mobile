@@ -2897,6 +2897,25 @@ void StopTextInput()
 }
 
 //Check for any window messages (keypress, paint, mousemove, etc)
+#if defined(__ANDROID__)
+// Mobile : attendre la prochaine entrée sans faire tourner le processeur à vide.
+// Avant, la boucle d'attente refaisait tout CheckMessages() environ 1000 fois
+// par seconde, même quand le joueur ne touchait à rien : le téléphone chauffait.
+static void android_wait_for_input( uint32_t max_ms )
+{
+    const bool busy = needupdate || finger_down_time > 0 || last_tap_time > 0 ||
+                      ac_back_down_time > 0;
+    if( busy ) {
+        // Toucher en cours, tape en attente ou affichage différé : rester réactif
+        SDL_Delay( 1 );
+        return;
+    }
+    // Dort jusqu'au prochain événement (toucher, clavier, système), réveil au plus tard après max_ms
+    SDL_WaitEventTimeout( nullptr, static_cast<int>( std::max<uint32_t>( 1, std::min<uint32_t>( max_ms,
+                          100 ) ) ) );
+}
+#endif
+
 static void CheckMessages()
 {
     SDL_Event ev;
@@ -2959,7 +2978,9 @@ static void CheckMessages()
 
         // Check action weightings and auto-add any immediate-surrounding actions as quick shortcuts
         // This code is based heavily off action.cpp handle_action_menu() which puts common shortcuts at the top
-        if( is_default_mode && get_option<bool>( "ANDROID_SHORTCUT_AUTOADD" ) ) {
+        // Mobile : inutile avec la barre d'actions nommée, qui calcule ses propres boutons
+        if( is_default_mode && !use_android_action_bar() &&
+            get_option<bool>( "ANDROID_SHORTCUT_AUTOADD" ) ) {
             static int last_moves_since_last_save = -1;
             if( last_moves_since_last_save != g->get_moves_since_last_save() ) {
                 last_moves_since_last_save = g->get_moves_since_last_save();
@@ -4043,7 +4064,11 @@ input_event input_manager::get_input_event( const keyboard_mode preferred_keyboa
             if( last_input.type != input_event_t::error ) {
                 break;
             }
+#if defined(__ANDROID__)
+            android_wait_for_input( 100 );
+#else
             SDL_Delay( 1 );
+#endif
         } while( last_input.type == input_event_t::error );
     } else if( inputdelay > 0 ) {
         uint32_t starttime = SDL_GetTicks();
@@ -4055,7 +4080,15 @@ input_event input_manager::get_input_event( const keyboard_mode preferred_keyboa
             if( last_input.type != input_event_t::error ) {
                 break;
             }
+#if defined(__ANDROID__)
+            {
+                const uint32_t elapsed = endtime - starttime;
+                android_wait_for_input( elapsed < static_cast<uint32_t>( inputdelay ) ?
+                                        inputdelay - elapsed : 1 );
+            }
+#else
             SDL_Delay( 1 );
+#endif
             timedout = endtime >= starttime + inputdelay;
             if( timedout ) {
                 last_input.type = input_event_t::timeout;
