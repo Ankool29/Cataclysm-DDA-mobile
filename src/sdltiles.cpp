@@ -503,6 +503,25 @@ extern "C" {
 
 } // "C"
 
+float android_get_display_density();
+
+// Mobile : téléphone tenu en portrait ?
+bool android_is_portrait()
+{
+    return WindowHeight > WindowWidth;
+}
+
+// Mobile : hauteur réelle (pixels) de la barre de boutons du bas
+static float android_shortcut_bar_height()
+{
+    const float density_scale = android_get_display_density() / 3.0f;
+    float h = std::floor( density_scale * get_option<int>( "ANDROID_SHORTCUT_HEIGHT" ) );
+    if( android_is_portrait() ) {
+        h = std::floor( h * 1.4f ); // boutons plus gros en portrait
+    }
+    return h;
+}
+
 SDL_Rect get_android_render_rect( float DisplayBufferWidth, float DisplayBufferHeight )
 {
     // If the display buffer aspect ratio is wider than the display,
@@ -511,8 +530,10 @@ SDL_Rect get_android_render_rect( float DisplayBufferWidth, float DisplayBufferH
     SDL_Rect dstrect;
     float DisplayBufferAspect = DisplayBufferWidth / static_cast<float>( DisplayBufferHeight );
     float WindowHeightLessShortcuts = static_cast<float>( WindowHeight );
-    if( !get_option<bool>( "ANDROID_SHORTCUT_OVERLAP" ) && quick_shortcuts_enabled ) {
-        WindowHeightLessShortcuts -= get_option<int>( "ANDROID_SHORTCUT_HEIGHT" );
+    // Mobile : en portrait, la carte ne passe jamais sous les boutons
+    if( ( !get_option<bool>( "ANDROID_SHORTCUT_OVERLAP" ) || android_is_portrait() ) &&
+        quick_shortcuts_enabled ) {
+        WindowHeightLessShortcuts -= android_shortcut_bar_height();
     }
     float WindowAspect = WindowWidth / static_cast<float>( WindowHeightLessShortcuts );
     if( WindowAspect < DisplayBufferAspect ) {
@@ -1910,7 +1931,14 @@ bool handle_resize( int w, int h )
     // A minimal window size is set during initialization, but some platforms ignore
     // the minimum size so we clamp the terminal size here for extra safety.
     TERMINAL_WIDTH = std::max( WindowWidth / fontwidth / scaling_factor, EVEN_MINIMUM_TERM_WIDTH );
-    TERMINAL_HEIGHT = std::max( WindowHeight / fontheight / scaling_factor, EVEN_MINIMUM_TERM_HEIGHT );
+    int usable_height = WindowHeight;
+#if defined(__ANDROID__)
+    // Mobile : en portrait, le terminal s'arrête au-dessus des boutons (pas de bandes noires)
+    if( android_is_portrait() && quick_shortcuts_enabled ) {
+        usable_height -= static_cast<int>( android_shortcut_bar_height() );
+    }
+#endif
+    TERMINAL_HEIGHT = std::max( usable_height / fontheight / scaling_factor, EVEN_MINIMUM_TERM_HEIGHT );
     need_invalidate_framebuffers = true;
     catacurses::stdscr = catacurses::newwin( TERMINAL_HEIGHT, TERMINAL_WIDTH, point_zero );
     throwErrorIf( !SetupRenderTarget(), "SetupRenderTarget failed" );
@@ -2019,6 +2047,11 @@ std::string get_quick_shortcut_name( const std::string &category )
 
 float android_get_display_density()
 {
+    // Mobile : valeur fixe, mise en cache (l'appel JNI coûtait à chaque image)
+    static float cached = -1.0f;
+    if( cached > 0.0f ) {
+        return cached;
+    }
     JNIEnv *env = ( JNIEnv * )SDL_AndroidGetJNIEnv();
     jobject activity = ( jobject )SDL_AndroidGetActivity();
     jclass clazz( env->GetObjectClass( activity ) );
@@ -2026,7 +2059,8 @@ float android_get_display_density()
     jfloat ans = env->CallFloatMethod( activity, method_id );
     env->DeleteLocalRef( activity );
     env->DeleteLocalRef( clazz );
-    return ans;
+    cached = ans > 0.0f ? ans : 3.0f;
+    return cached;
 }
 
 static bool use_android_action_bar();
@@ -2056,7 +2090,7 @@ void get_quick_shortcut_dimensions( quick_shortcuts_t &qsl, float &border, float
         width = usable_window_width / qsl.size();
     }
     width = std::floor( width );
-    height = std::floor( screen_density_scale * get_option<int>( "ANDROID_SHORTCUT_HEIGHT" ) );
+    height = android_shortcut_bar_height();
 }
 
 // Returns the quick shortcut (if any) under the finger's current position, or finger down position if down == true
@@ -2360,6 +2394,11 @@ static std::vector<std::string> split_shortcut_label( const std::string &label )
     return { label.substr( 0, best ), label.substr( best + 1 ) };
 }
 
+bool android_ui_french()
+{
+    return android_ui_is_french();
+}
+
 static bool use_android_action_bar()
 {
     return get_option<bool>( "ANDROID_ACTION_BAR" );
@@ -2413,6 +2452,11 @@ static void build_gameplay_action_bar( quick_shortcuts_t &qsl )
         }
     }
 
+    // Mobile : en portrait, au plus 2 boutons contextuels pour garder des boutons larges
+    const size_t max_wanted = android_is_portrait() ? 4 : 6;
+    if( wanted.size() > max_wanted ) {
+        wanted.resize( max_wanted );
+    }
     wanted.emplace_back( ACTION_CRAFT, fr ? "Fabriquer" : "Craft" );
     wanted.emplace_back( ACTION_MAP, fr ? "Carte" : "Map" );
     wanted.emplace_back( ACTION_WAIT, fr ? "Attendre" : "Wait" );
@@ -3619,6 +3663,11 @@ static void CheckMessages()
                     long_press_fired = false;
                     menu_drag_active = false;
                     is_quick_shortcut_touch = get_quick_shortcut_under_finger() != NULL;
+                    // Mobile : toute la bande des boutons est protégée, même entre deux boutons
+                    if( !is_quick_shortcut_touch && quick_shortcuts_enabled && android_is_portrait() &&
+                        finger_down_y >= WindowHeight - android_shortcut_bar_height() ) {
+                        is_quick_shortcut_touch = true;
+                    }
                     if( !is_quick_shortcut_touch ) {
                         update_finger_repeat_delay();
                     }

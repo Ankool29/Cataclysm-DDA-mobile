@@ -3033,6 +3033,11 @@ void options_manager::add_options_android()
                                         to_translation( "Android Gestures Options" ),
                                         to_translation( "Options regarding Android gestures." ) ),
     [&]( const std::string & page_id ) {
+        add( "ANDROID_PORTRAIT_HUD", page_id, to_translation( "Portrait layout" ),
+             to_translation( "If true, when the phone is held upright the map takes the full width, with vital stats and the last messages on top instead of the sidebar." ),
+             true
+           );
+
         add( "ANDROID_MENU_ROW_GAP", page_id, to_translation( "Menu row spacing" ),
              to_translation( "Empty lines added under each menu entry so it is easier to tap.  0 = like on PC." ),
              0, 2, 1

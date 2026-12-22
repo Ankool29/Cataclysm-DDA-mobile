@@ -77,6 +77,7 @@
 #include "debug.h"
 #include "dependency_tree.h"
 #include "dialogue_chatbin.h"
+#include "display.h"
 #include "diary.h"
 #include "distraction_manager.h"
 #include "editmap.h"
@@ -3652,6 +3653,79 @@ static void draw_footsteps( const catacurses::window &window, const tripoint &of
     }
 }
 
+#if defined(__ANDROID__)
+bool android_is_portrait();
+bool android_ui_french();
+
+// Mobile : disposition portrait (carte pleine largeur, infos en haut)
+static bool mobile_portrait_hud()
+{
+    return get_option<bool>( "ANDROID_PORTRAIT_HUD" ) && android_is_portrait();
+}
+static constexpr int MOBILE_HUD_HEIGHT = 7;
+
+// Mobile : bandeau du haut en portrait (remplace la barre latérale)
+static void draw_mobile_hud( avatar &u )
+{
+    const bool fr = android_ui_french();
+    catacurses::window w = catacurses::newwin( MOBILE_HUD_HEIGHT, TERMX, point_zero );
+    werase( w );
+    const int width = TERMX - 2;
+
+    // Ligne 1 : heure, température, arme en main
+    const item_location weapon = u.get_wielded_item();
+    const std::string wname = weapon ? weapon->tname() : std::string( fr ? "Mains nues" : "Bare hands" );
+    trim_and_print( w, point( 1, 0 ), width, c_light_gray, "%s  %s  <color_white>%s</color>",
+                    display::time_string( u ), display::get_temp( u ), wname );
+
+    // Ligne 2 : points de vie par partie du corps
+    int x = 1;
+    for( const bodypart_id &bp : u.get_all_body_parts( get_body_part_flags::only_main |
+            get_body_part_flags::sorted ) ) {
+        const std::pair<std::string, nc_color> bar = get_hp_bar( u.get_hp( bp ), u.get_hp_max( bp ) );
+        const std::string label = body_part_hp_bar_ui_text( bp ) + ":";
+        if( x + utf8_width( label ) + utf8_width( bar.first ) + 1 > TERMX ) {
+            break;
+        }
+        mvwprintz( w, point( x, 1 ), c_light_gray, label );
+        x += utf8_width( label );
+        mvwprintz( w, point( x, 1 ), bar.second, bar.first );
+        x += utf8_width( bar.first ) + 1;
+    }
+
+    // Ligne 3 : besoins (seulement ceux qui posent problème) + endurance
+    x = 1;
+    const auto put = [&]( const std::pair<std::string, nc_color> &tc ) {
+        if( tc.first.empty() || x + utf8_width( tc.first ) + 1 > TERMX ) {
+            return;
+        }
+        mvwprintz( w, point( x, 2 ), tc.second, tc.first );
+        x += utf8_width( tc.first ) + 2;
+    };
+    const int stam = u.get_stamina_max() > 0 ? 100 * u.get_stamina() / u.get_stamina_max() : 0;
+    put( { string_format( fr ? "Endurance %d%%" : "Stamina %d%%", stam ),
+           stam < 25 ? c_red : stam < 60 ? c_yellow : c_light_green } );
+    put( display::hunger_text_color( u ) );
+    put( display::thirst_text_color( u ) );
+    put( display::fatigue_text_color( u ) );
+    put( display::pain_text_color( u ) );
+    put( display::weariness_text_color( u ) );
+
+    // Lignes 4 à 6 : derniers messages
+    const std::vector<std::pair<std::string, std::string>> msgs = Messages::recent_messages( 3 );
+    int y = 3;
+    for( const std::pair<std::string, std::string> &m : msgs ) {
+        trim_and_print( w, point( 1, y++ ), width, c_white, m.second );
+    }
+
+    // Ligne 7 : séparation avec la carte
+    for( int i = 0; i < TERMX; ++i ) {
+        mvwputch( w, point( i, MOBILE_HUD_HEIGHT - 1 ), c_dark_gray, LINE_OXOX );
+    }
+    wnoutrefresh( w );
+}
+#endif
+
 shared_ptr_fast<ui_adaptor> game::create_or_get_main_ui_adaptor()
 {
     shared_ptr_fast<ui_adaptor> ui = main_ui_adaptor.lock();
@@ -3663,10 +3737,19 @@ shared_ptr_fast<ui_adaptor> game::create_or_get_main_ui_adaptor()
         ui->on_screen_resize( [this]( ui_adaptor & ui ) {
             // remove some space for the sidebar, this is the maximal space
             // (using standard font) that the terrain window can have
-            const int sidebar_left = panel_manager::get_manager().get_width_left();
-            const int sidebar_right = panel_manager::get_manager().get_width_right();
+            int sidebar_left = panel_manager::get_manager().get_width_left();
+            int sidebar_right = panel_manager::get_manager().get_width_right();
+            int hud_height = 0;
+#if defined(__ANDROID__)
+            // Mobile : en portrait, pas de barre latérale, bandeau d'infos en haut
+            if( mobile_portrait_hud() ) {
+                sidebar_left = 0;
+                sidebar_right = 0;
+                hud_height = MOBILE_HUD_HEIGHT;
+            }
+#endif
 
-            TERRAIN_WINDOW_HEIGHT = TERMY;
+            TERRAIN_WINDOW_HEIGHT = TERMY - hud_height;
             TERRAIN_WINDOW_WIDTH = TERMX - ( sidebar_left + sidebar_right );
             TERRAIN_WINDOW_TERM_WIDTH = TERRAIN_WINDOW_WIDTH;
             TERRAIN_WINDOW_TERM_HEIGHT = TERRAIN_WINDOW_HEIGHT;
@@ -3700,7 +3783,7 @@ shared_ptr_fast<ui_adaptor> game::create_or_get_main_ui_adaptor()
             POSY = TERRAIN_WINDOW_HEIGHT / 2;
 
             w_terrain = w_terrain_ptr = catacurses::newwin( TERRAIN_WINDOW_HEIGHT, TERRAIN_WINDOW_WIDTH,
-                                        point( sidebar_left, 0 ) );
+                                        point( sidebar_left, hud_height ) );
 
             // minimap is always MINIMAP_WIDTH x MINIMAP_HEIGHT in size
             w_minimap = w_minimap_ptr = catacurses::newwin( MINIMAP_HEIGHT, MINIMAP_WIDTH, point_zero );
@@ -3926,6 +4009,12 @@ void game::draw( ui_adaptor &ui )
 
 void game::draw_panels( bool force_draw )
 {
+#if defined(__ANDROID__)
+    if( mobile_portrait_hud() ) {
+        draw_mobile_hud( u );
+        return;
+    }
+#endif
     static int previous_turn = -1;
     const int current_turn = to_turns<int>( calendar::turn - calendar::turn_zero );
     const bool draw_this_turn = current_turn > previous_turn || force_draw;
