@@ -176,6 +176,22 @@ static void ClearScreen()
     RenderClear( renderer );
 }
 
+#if defined(__ANDROID__)
+// Mobile : SDL 2.30 rapporte la position du doigt à la taille du tampon de rendu actif au lieu
+// de celle de la fenêtre (SDL_RendererEventWatch), donc les tapes tombaient à côté. On remet
+// l'événement brut directement dans la file, avant que le moteur de rendu ne le modifie.
+static int SDLCALL android_raw_touch_filter( void *, SDL_Event *event )
+{
+    if( event->type == SDL_FINGERDOWN || event->type == SDL_FINGERUP ||
+        event->type == SDL_FINGERMOTION ) {
+        SDL_Event raw = *event;
+        SDL_PeepEvents( &raw, 1, SDL_ADDEVENT, SDL_FIRSTEVENT, SDL_LASTEVENT );
+        return 0;
+    }
+    return 1;
+}
+#endif
+
 static void InitSDL()
 {
     int init_flags = SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER;
@@ -209,6 +225,11 @@ static void InitSDL()
 #endif
 
     ret = SDL_Init( init_flags );
+
+#if defined(__ANDROID__)
+    SDL_SetEventFilter( android_raw_touch_filter, nullptr );
+#endif
+
     throwErrorIf( ret != 0, "SDL_Init failed" );
 
     ret = TTF_Init();
@@ -231,8 +252,15 @@ static void InitSDL()
 static bool SetupRenderTarget()
 {
     SetRenderDrawBlendMode( renderer, SDL_BLENDMODE_NONE );
+#if defined(__ANDROID__)
+    // Mobile : le tampon fait exactement la taille du terminal, puis il est agrandi à l'écran.
+    // S'il faisait la taille de l'écran, le jeu n'en remplirait qu'un coin (texte minuscule).
+    const point buffer_size( TERMINAL_WIDTH * fontwidth, TERMINAL_HEIGHT * fontheight );
+#else
+    const point buffer_size( WindowWidth / scaling_factor, WindowHeight / scaling_factor );
+#endif
     display_buffer.reset( SDL_CreateTexture( renderer.get(), SDL_PIXELFORMAT_ARGB8888,
-                          SDL_TEXTUREACCESS_TARGET, WindowWidth / scaling_factor, WindowHeight / scaling_factor ) );
+                          SDL_TEXTUREACCESS_TARGET, buffer_size.x, buffer_size.y ) );
     if( printErrorIf( !display_buffer, "Failed to create window buffer" ) ) {
         return false;
     }
@@ -284,9 +312,9 @@ static void WinCreate()
 #endif
 #if defined(__ANDROID__)
     // Without this, the game only displays in the top-left 1/4 of the window.
-    // Mobile : fenêtre redimensionnable + toutes orientations, pour pouvoir jouer en portrait
+    // Mobile : jeu verrouillé en paysage (les deux sens), texte bien plus gros qu'en portrait
     window_flags = SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_RESIZABLE;
-    SDL_SetHint( SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight Portrait" );
+    SDL_SetHint( SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight" );
 #endif
 
     int display = std::stoi( get_option<std::string>( "DISPLAY" ) );
@@ -533,22 +561,22 @@ static float android_shortcut_bar_height()
 
 
 // Mobile : nombre de cases du terminal pour une taille de fenêtre donnée.
-// Sur Android le terminal est agrandi pour remplir l'écran : 80 colonnes (minimum du jeu,
-// donc texte le plus gros possible), et autant de lignes que nécessaire pour remplir la
-// hauteur sans déformer les caractères. On n'utilise plus TERMINAL_X/Y, qui pouvaient
+// Sur Android le terminal est agrandi pour remplir l'écran. On prend le minimum accepté par
+// le jeu dans le sens le plus serré (24 lignes en paysage, 80 colonnes en portrait), donc le
+// texte le plus gros possible, et on remplit l'autre sens sans déformer les caractères. On n'utilise plus TERMINAL_X/Y, qui pouvaient
 // contenir une valeur énorme enregistrée par une version précédente.
 static void android_fit_terminal( int win_w, int win_h )
 {
     int usable_height = win_h;
-    if( win_h > win_w && quick_shortcuts_enabled ) {
+    if( quick_shortcuts_enabled ) {
         usable_height -= static_cast<int>( android_shortcut_bar_height() );
     }
-    const int cols = EVEN_MINIMUM_TERM_WIDTH;
-    const float cell_w = static_cast<float>( win_w ) / cols;
-    const float cell_h = cell_w * fontheight / std::max( 1, fontwidth );
-    TERMINAL_WIDTH = cols;
-    TERMINAL_HEIGHT = std::max( static_cast<int>( usable_height / std::max( 1.0f, cell_h ) ),
-                                EVEN_MINIMUM_TERM_HEIGHT );
+    const float ratio = static_cast<float>( fontheight ) / std::max( 1, fontwidth );
+    // Hauteur d'une case : la plus grande qui laisse 80 colonnes et 24 lignes
+    const float cell_h = std::max( 1.0f, std::min( win_w * ratio / EVEN_MINIMUM_TERM_WIDTH,
+                                   static_cast<float>( usable_height ) / EVEN_MINIMUM_TERM_HEIGHT ) );
+    TERMINAL_WIDTH = std::max( static_cast<int>( win_w * ratio / cell_h ), EVEN_MINIMUM_TERM_WIDTH );
+    TERMINAL_HEIGHT = std::max( static_cast<int>( usable_height / cell_h ), EVEN_MINIMUM_TERM_HEIGHT );
 }
 
 SDL_Rect get_android_render_rect( float DisplayBufferWidth, float DisplayBufferHeight )
@@ -559,9 +587,8 @@ SDL_Rect get_android_render_rect( float DisplayBufferWidth, float DisplayBufferH
     SDL_Rect dstrect;
     float DisplayBufferAspect = DisplayBufferWidth / static_cast<float>( DisplayBufferHeight );
     float WindowHeightLessShortcuts = static_cast<float>( WindowHeight );
-    // Mobile : en portrait, la carte ne passe jamais sous les boutons
-    if( ( !get_option<bool>( "ANDROID_SHORTCUT_OVERLAP" ) || android_is_portrait() ) &&
-        quick_shortcuts_enabled ) {
+    // Mobile : le jeu ne passe jamais sous les boutons
+    if( quick_shortcuts_enabled ) {
         WindowHeightLessShortcuts -= android_shortcut_bar_height();
     }
     float WindowAspect = WindowWidth / static_cast<float>( WindowHeightLessShortcuts );
@@ -2110,10 +2137,9 @@ void get_quick_shortcut_dimensions( quick_shortcuts_t &qsl, float &border, float
             width = min_width;
         }
     }
-    if( use_android_action_bar() && !qsl.empty() &&
-        touch_input_context.get_category() == "DEFAULTMODE" ) {
-        // Mobile : la barre de jeu occupe toute la largeur, boutons égaux
-        width = usable_window_width / qsl.size();
+    if( use_android_action_bar() && !qsl.empty() ) {
+        // Mobile : boutons égaux qui se partagent la largeur (sans s'étirer s'il y en a peu)
+        width = usable_window_width / std::max<size_t>( qsl.size(), 5 );
     }
     width = std::floor( width );
     height = android_shortcut_bar_height();
@@ -2549,6 +2575,81 @@ static void build_gameplay_action_bar( quick_shortcuts_t &qsl )
     }
 }
 
+// Mobile : bouton « Suite » de la barre des menus (n'est pas une vraie touche)
+static constexpr int MENU_BAR_NEXT_KEY = -98765;
+static int menu_bar_page = 0;
+static std::string menu_bar_category;
+
+// Barre des menus : « Retour », puis seulement les actions qu'on ne peut pas faire
+// directement au doigt, avec au plus 7 gros boutons lisibles par page.
+static void build_menu_action_bar( quick_shortcuts_t &qsl, const std::string &category )
+{
+    static const std::set<std::string> done_by_finger = {
+        "UP", "DOWN", "LEFTUP", "RIGHTUP", "LEFTDOWN", "RIGHTDOWN", "PAGE_UP", "PAGE_DOWN",
+        "HOME", "END", "SCROLL_UP", "SCROLL_DOWN", "MOUSE_MOVE", "SELECT", "SEC_SELECT",
+        "CLICK_AND_DRAG", "COORDINATE", "ANY_INPUT", "TIMEOUT", "HELP_KEYBINDINGS", "QUIT",
+        "UILIST.UP", "UILIST.DOWN", "UILIST.QUIT", "zoom_in", "zoom_out", "TOGGLE_FAST_SCROLL",
+        "SCROLL_ITEM_INFO_UP", "SCROLL_ITEM_INFO_DOWN", "TEXT.QUIT", "DELETE_TEMPLATE",
+        "MOVE_ARMOR", "MOVE_SINGLE_ITEM"
+    };
+    if( category != menu_bar_category ) {
+        menu_bar_category = category;
+        menu_bar_page = 0;
+    }
+    const bool fr = android_ui_is_french();
+    // Écrans où tout se touche directement : pas besoin de flèches ni d'onglets
+    const bool mouse_menu = category == "UILIST" || category == "MAIN_MENU" || category == "YESNO" ||
+                            category == "DEFAULTMODE" || category == "YESNOQUIT" || category == "POPUP_WAIT";
+    std::vector<input_event> all;
+    std::set<int> used = { 27 };
+    const auto add = [&]( const int key, const std::string & label ) {
+        if( key <= 0 || label.empty() || !used.insert( key ).second ) {
+            return;
+        }
+        input_event ev( key, input_event_t::keyboard_char );
+        ev.text = label;
+        if( key == '\n' ) {
+            all.insert( all.begin(), ev );
+        } else {
+            all.push_back( ev );
+        }
+    };
+    for( const std::string &action : touch_input_context.get_registered_actions() ) {
+        if( done_by_finger.count( action ) || action.rfind( "SCROLL_", 0 ) == 0 ||
+            ( mouse_menu && ( action == "LEFT" || action == "RIGHT" || action == "NEXT_TAB" ||
+                              action == "PREV_TAB" ) ) ) {
+            continue;
+        }
+        add( choose_best_key_for_action( action, category ),
+             remove_color_tags( touch_input_context.get_action_name( action ) ) );
+    }
+    // Les entrées d'un menu standard se touchent directement : inutile de les répéter en bas
+    if( category != "UILIST" ) {
+        for( const input_context::manual_key &mk : touch_input_context.get_registered_manual_keys() ) {
+            add( mk.key, remove_color_tags( mk.text ) );
+        }
+    }
+
+    qsl.clear();
+    input_event back( 27, input_event_t::keyboard_char ); // Échap
+    back.text = fr ? "< Retour" : "< Back";
+    qsl.push_back( back );
+
+    const int total = all.size();
+    const int per_page = total <= 6 ? 6 : 5;
+    const int pages = std::max( 1, ( total + per_page - 1 ) / per_page );
+    menu_bar_page %= pages;
+    for( int i = menu_bar_page * per_page; i < std::min( total, ( menu_bar_page + 1 ) * per_page ); ++i ) {
+        qsl.push_back( all[i] );
+    }
+    if( pages > 1 ) {
+        input_event next( MENU_BAR_NEXT_KEY, input_event_t::keyboard_char );
+        next.text = string_format( fr ? "Autres actions %d/%d" : "More actions %d/%d",
+                                   menu_bar_page + 1, pages );
+        qsl.push_back( next );
+    }
+}
+
 void draw_quick_shortcuts()
 {
 
@@ -2564,8 +2665,12 @@ void draw_quick_shortcuts()
     std::string &category = touch_input_context.get_category();
     bool is_default_mode = category == "DEFAULTMODE";
     quick_shortcuts_t &qsl = quick_shortcuts_map[get_quick_shortcut_name( category )];
-    if( is_default_mode && use_android_action_bar() ) {
+    // « Où ? » utilise aussi le contexte du jeu, mais sans ses actions : là, seulement « Retour »
+    if( is_default_mode && use_android_action_bar() &&
+        touch_input_context.is_action_registered( "inventory" ) ) {
         build_gameplay_action_bar( qsl );
+    } else if( use_android_action_bar() ) {
+        build_menu_action_bar( qsl, category );
     } else if( qsl.empty() || !touch_input_context.get_registered_manual_keys().empty() ) {
         if( category == "DEFAULTMODE" ) {
             const std::string default_gameplay_shortcuts =
@@ -2604,19 +2709,8 @@ void draw_quick_shortcuts()
     }
 
     // Only reorder quick shortcuts for non-gameplay lists that are likely to have navigational menu stuff
-    if( !is_default_mode ) {
+    if( !is_default_mode && !use_android_action_bar() ) {
         reorder_quick_shortcuts( qsl );
-    }
-
-    // Mobile : un bouton « Retour » toujours visible en premier dans les menus
-    if( !is_default_mode && use_android_action_bar() ) {
-        const std::string back_label = android_ui_is_french() ? "< Retour" : "< Back";
-        qsl.remove_if( [&]( const input_event & e ) {
-            return e.text == back_label;
-        } );
-        input_event back( 27, input_event_t::keyboard_char ); // Échap
-        back.text = back_label;
-        qsl.push_front( back );
     }
 
     float border, width, height;
@@ -3715,7 +3809,7 @@ static void CheckMessages()
                     menu_drag_active = false;
                     is_quick_shortcut_touch = get_quick_shortcut_under_finger() != NULL;
                     // Mobile : toute la bande des boutons est protégée, même entre deux boutons
-                    if( !is_quick_shortcut_touch && quick_shortcuts_enabled && android_is_portrait() &&
+                    if( !is_quick_shortcut_touch && quick_shortcuts_enabled &&
                         finger_down_y >= WindowHeight - android_shortcut_bar_height() ) {
                         is_quick_shortcut_touch = true;
                     }
@@ -3737,11 +3831,14 @@ static void CheckMessages()
                     finger_curr_y = ev.tfinger.y * WindowHeight;
                     if( is_quick_shortcut_touch ) {
                         input_event *quick_shortcut = get_quick_shortcut_under_finger();
-                        if( quick_shortcut ) {
+                        if( quick_shortcut && quick_shortcut->get_first_input() == MENU_BAR_NEXT_KEY ) {
+                            menu_bar_page++;
+                            needupdate = true;
+                        } else if( quick_shortcut ) {
                             last_input = *quick_shortcut;
                             // Mobile : l'étiquette affichée n'est pas du texte saisi
                             last_input.text.clear();
-                            if( get_option<bool>( "ANDROID_SHORTCUT_MOVE_FRONT" ) ) {
+                            if( !use_android_action_bar() && get_option<bool>( "ANDROID_SHORTCUT_MOVE_FRONT" ) ) {
                                 quick_shortcuts_t &qsl = quick_shortcuts_map[get_quick_shortcut_name(
                                                              touch_input_context.get_category() )];
                                 reorder_quick_shortcut( qsl, quick_shortcut->get_first_input(), false );
@@ -3750,7 +3847,7 @@ static void CheckMessages()
                         } else {
                             // Get the quick shortcut that was originally touched
                             quick_shortcut = get_quick_shortcut_under_finger( true );
-                            if( quick_shortcut &&
+                            if( quick_shortcut && !use_android_action_bar() &&
                                 ticks - finger_down_time <= static_cast<uint32_t>( get_option<int>( "ANDROID_INITIAL_DELAY" ) )
                                 &&
                                 finger_curr_y < finger_down_y &&

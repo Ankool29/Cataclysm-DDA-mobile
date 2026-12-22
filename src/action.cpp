@@ -28,6 +28,7 @@
 #include "mapdata.h"
 #include "memory_fast.h"
 #include "messages.h"
+#include "mobile_touch.h"
 #include "options.h"
 #include "output.h"
 #include "path_info.h"
@@ -1102,15 +1103,39 @@ std::optional<tripoint> choose_direction( const std::string &message, const bool
     }
 
     static_popup popup;
+#if defined(__ANDROID__)
+    // Mobile : on répond en touchant une case de la carte
+    ctxt.register_action( "SELECT" );
+    popup.message( "%s", message + mobile_touch::tr( " (touchez une case autour de vous)",
+                   " (tap a tile next to you)" ) ).on_top( true );
+#else
     //~ %s: "Close where?" "Pry where?" etc.
     popup.message( _( "%s (Direction button)" ), message ).on_top( true );
+#endif
 
     temp_hide_advanced_inv();
     std::string action;
     do {
         ui_manager::redraw();
         action = ctxt.handle_input();
-        if( std::optional<tripoint> vec = ctxt.get_direction( action ) ) {
+        std::optional<tripoint> vec = ctxt.get_direction( action );
+#if defined(__ANDROID__)
+        if( action == "SELECT" ) {
+            if( const std::optional<tripoint> tap = ctxt.get_coordinates( g->w_terrain,
+                                                    g->ter_view_p.xy(), true ) ) {
+                const point d = tap->xy() - get_player_character().pos().xy();
+                // Une tape plus loin compte comme la direction de cette case
+                const auto sign = []( const int a, const int b ) {
+                    return std::abs( a ) * 2 < std::abs( b ) ? 0 : ( a > 0 ) - ( a < 0 );
+                };
+                if( d == point_zero ) {
+                    return tripoint_zero;
+                }
+                vec = tripoint( sign( d.x, d.y ), sign( d.y, d.x ), 0 );
+            }
+        }
+#endif
+        if( vec ) {
             FacingDirection &facing = get_player_character().facing;
             // Make player's sprite face left/right if interacting with something to the left or right
             if( vec->x > 0 ) {
@@ -1140,6 +1165,11 @@ std::optional<tripoint> choose_adjacent( const std::string &message, const bool 
 std::optional<tripoint> choose_adjacent( const tripoint &pos, const std::string &message,
         bool allow_vertical )
 {
+#if defined(__ANDROID__)
+    if( const std::optional<tripoint> forced = mobile_touch::take_forced_tile() ) {
+        return forced;
+    }
+#endif
     const std::optional<tripoint> dir = choose_direction( message, allow_vertical );
     return dir ? *dir + pos : dir;
 }
@@ -1166,6 +1196,11 @@ std::optional<tripoint> choose_adjacent_highlight( const tripoint &pos, const st
         const std::string &failure_message, const std::function<bool( const tripoint & )> &allowed,
         bool allow_vertical, bool allow_autoselect )
 {
+#if defined(__ANDROID__)
+    if( const std::optional<tripoint> forced = mobile_touch::take_forced_tile() ) {
+        return forced;
+    }
+#endif
     std::vector<tripoint> valid;
     map &here = get_map();
     if( allowed ) {

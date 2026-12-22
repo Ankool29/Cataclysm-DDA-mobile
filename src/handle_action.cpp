@@ -64,6 +64,7 @@
 #include "mapdata.h"
 #include "mapsharing.h"
 #include "messages.h"
+#include "mobile_touch.h"
 #include "monster.h"
 #include "move_mode.h"
 #include "mtype.h"
@@ -3063,15 +3064,21 @@ bool game::handle_action()
             mouse_target = mouse_pos;
 
 #if defined(__ANDROID__)
-            // Mobile : tape sur soi = attendre, tape sur une case voisine = s'y déplacer / attaquer
-            const int tap_dist = square_dist( mouse_target->xy(), player_character.pos().xy() );
-            if( act == ACTION_SELECT && destination_preview.empty() && tap_dist <= 1 ) {
-                if( tap_dist == 0 ) {
-                    act = ACTION_PAUSE;
-                } else {
-                    const tripoint delta( mouse_target->xy() - player_character.pos().xy(), 0 );
-                    act = get_movement_action_from_delta( delta, iso_rotate::yes );
+            // Mobile : la case touchée montre ses actions (2e tape sur un trajet affiché = y aller)
+            const bool confirm_route = act == ACTION_SELECT && !destination_preview.empty() &&
+                                       destination_preview.back().xy().raw() == mouse_target->xy();
+            mobile_touch::result touched = mobile_touch::result::fallthrough;
+            if( !confirm_route ) {
+                const bool long_press = act == ACTION_SEC_SELECT;
+                player_character.clear_destination();
+                destination_preview.clear();
+                touched = mobile_touch::choose_tile_action( act, *mouse_target, long_press );
+                if( touched == mobile_touch::result::cancelled ) {
+                    return false;
                 }
+            }
+            if( touched == mobile_touch::result::chosen ) {
+                // act est déjà choisi
             } else
 #endif
             if( act == ACTION_SELECT ) {
@@ -3131,7 +3138,11 @@ bool game::handle_action()
 
     // actions allowed only while alive
     if( !player_character.is_dead_state() ) {
-        if( !do_regular_action( act, player_character, mouse_target ) ) {
+        const bool acted = do_regular_action( act, player_character, mouse_target );
+#if defined(__ANDROID__)
+        mobile_touch::set_forced_tile( std::nullopt );
+#endif
+        if( !acted ) {
             return false;
         }
     }

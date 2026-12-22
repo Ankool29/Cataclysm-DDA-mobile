@@ -1,0 +1,1 @@
+cd /home/claude/sim && make -k -j2 TILES=1 SOUND=0 LOCALIZE=1 LANGUAGES=fr LINTJSON=0 RUNTESTS=0 TESTS=0 ASTYLE=0 BACKTRACE=0 CCACHE=0 WARNINGS="-w" DEBUGSYMS= OPTLEVEL=-O1 OTHERS="-std=c++17 -fsigned-char -D__ANDROID__ -DSDL_MAIN_HANDLED -I/home/claude/simstub -I/usr/lib/jvm/java-21-openjdk-amd64/include -I/usr/lib/jvm/java-21-openjdk-amd64/include/linux" LDFLAGS_EXTRA= "$@"
