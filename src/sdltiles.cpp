@@ -1988,6 +1988,9 @@ static point last_tap_pos;
 static std::optional<point> android_touch_mouse_pos;
 // Mobile : l'appui long en cours a déjà déclenché son clic droit
 static bool long_press_fired = false;
+// Mobile : défilement des menus au doigt
+static bool menu_drag_active = false;
+static float menu_drag_anchor_y = 0.0f;
 // the current finger repeat delay - will be somewhere between the min/max values depending on user input
 uint32_t finger_repeat_delay = 500;
 // should we make sure the sdl surface is visible? set to true whenever the SDL window is shown.
@@ -2494,6 +2497,17 @@ void draw_quick_shortcuts()
     // Only reorder quick shortcuts for non-gameplay lists that are likely to have navigational menu stuff
     if( !is_default_mode ) {
         reorder_quick_shortcuts( qsl );
+    }
+
+    // Mobile : un bouton « Retour » toujours visible en premier dans les menus
+    if( !is_default_mode && use_android_action_bar() ) {
+        const std::string back_label = android_ui_is_french() ? "< Retour" : "< Back";
+        qsl.remove_if( [&]( const input_event & e ) {
+            return e.text == back_label;
+        } );
+        input_event back( 27, input_event_t::keyboard_char ); // Échap
+        back.text = back_label;
+        qsl.push_front( back );
     }
 
     float border, width, height;
@@ -3182,7 +3196,7 @@ static void CheckMessages()
         }
 
         // Handle repeating inputs from touch + holds
-        if( !is_quick_shortcut_touch && !is_two_finger_touch && finger_down_time > 0 &&
+        if( !is_quick_shortcut_touch && !is_two_finger_touch && !menu_drag_active && finger_down_time > 0 &&
             ticks - finger_down_time > static_cast<uint32_t>
             ( get_option<int>( "ANDROID_INITIAL_DELAY" ) ) ) {
             if( ticks - finger_repeat_time > finger_repeat_delay ) {
@@ -3550,6 +3564,31 @@ static void CheckMessages()
                     finger_curr_x = ev.tfinger.x * WindowWidth;
                     finger_curr_y = ev.tfinger.y * WindowHeight;
 
+                    // Mobile : dans un menu, glisser verticalement fait défiler en suivant le doigt
+                    if( !is_default_mode && !is_quick_shortcut_touch && !is_two_finger_touch &&
+                        finger_down_y >= 0.0f && get_option<bool>( "ANDROID_MENU_DRAG_SCROLL" ) ) {
+                        const int buf_h = TERMINAL_HEIGHT * fontheight;
+                        const SDL_Rect r = get_android_render_rect( TERMINAL_WIDTH * fontwidth, buf_h );
+                        const float scale = buf_h > 0 && r.h > 0 ? static_cast<float>( r.h ) / buf_h : 1.0f;
+                        const float row_px = std::max( 8.0f, fontheight * scale *
+                                                       ( 1 + std::clamp( get_option<int>( "ANDROID_MENU_ROW_GAP" ), 0, 2 ) ) );
+                        const float dy_total = finger_curr_y - finger_down_y;
+                        const float dx_total = finger_curr_x - finger_down_x;
+                        if( !menu_drag_active && std::abs( dy_total ) > row_px * 0.6f &&
+                            std::abs( dy_total ) > std::abs( dx_total ) ) {
+                            menu_drag_active = true;
+                            menu_drag_anchor_y = finger_down_y;
+                        }
+                        if( menu_drag_active ) {
+                            const float d = finger_curr_y - menu_drag_anchor_y;
+                            if( std::abs( d ) >= row_px ) {
+                                // Doigt vers le haut = on descend dans la liste
+                                last_input = input_event( d < 0 ? KEY_DOWN : KEY_UP, input_event_t::keyboard_char );
+                                menu_drag_anchor_y += d < 0 ? -row_px : row_px;
+                            }
+                        }
+                    }
+
                     if( get_option<bool>( "ANDROID_VIRTUAL_JOYSTICK_FOLLOW" ) && !is_two_finger_touch ) {
                         // If we've moved too far from joystick center, offset joystick center automatically
                         float delta_x = finger_curr_x - finger_down_x;
@@ -3576,6 +3615,7 @@ static void CheckMessages()
                     finger_down_time = ticks;
                     finger_repeat_time = 0;
                     long_press_fired = false;
+                    menu_drag_active = false;
                     is_quick_shortcut_touch = get_quick_shortcut_under_finger() != NULL;
                     if( !is_quick_shortcut_touch ) {
                         update_finger_repeat_delay();
@@ -3681,10 +3721,11 @@ static void CheckMessages()
                                     }
                                 }
                             }
-                        } else if( ticks - finger_down_time <= static_cast<uint32_t>(
+                        } else if( !menu_drag_active && ticks - finger_down_time <= static_cast<uint32_t>(
                                        get_option<int>( "ANDROID_INITIAL_DELAY" ) ) ) {
                             handle_finger_input( ticks );
                         }
+                        menu_drag_active = false;
                     }
                     second_finger_down_x = second_finger_curr_x = finger_down_x = finger_curr_x = -1.0f;
                     second_finger_down_y = second_finger_curr_y = finger_down_y = finger_curr_y = -1.0f;

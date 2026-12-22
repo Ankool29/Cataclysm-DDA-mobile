@@ -497,6 +497,16 @@ static int find_minimum_fold_width( const std::string &str, int max_lines,
     return min_width;
 }
 
+// Mobile : hauteur d'une entrée de menu en lignes (1 = comme sur PC)
+static int uilist_row_height()
+{
+#if defined(__ANDROID__)
+    return 1 + std::clamp( get_option<int>( "ANDROID_MENU_ROW_GAP" ), 0, 2 );
+#else
+    return 1;
+#endif
+}
+
 void uilist::calc_data()
 {
     bool w_auto = !w_width_setup.fun;
@@ -666,16 +676,17 @@ void uilist::calc_data()
         additional_lines += desc_lines + 1; // add one for description separator line
     }
 
+    const int row_h = uilist_row_height();
     if( h_auto ) {
-        w_height = vmax + additional_lines;
+        w_height = vmax * row_h + additional_lines;
     }
 
     if( w_height > TERMY ) {
         w_height = TERMY;
     }
 
-    if( vmax + additional_lines > w_height ) {
-        vmax = w_height - additional_lines;
+    if( vmax * row_h + additional_lines > w_height ) {
+        vmax = std::max( 1, ( w_height - additional_lines ) / row_h );
     }
 
     if( !w_x_setup.fun ) {
@@ -794,7 +805,10 @@ void uilist::show( ui_adaptor &ui )
 
     // Entry text will be trimmed to this length for printing.  Need spacer at beginning/end, room for second column
     const int entry_space = pad_size - 2 - 1 - ( max_column_len > 0 ? max_column_len + 2 : 0 );
+    const int row_h = uilist_row_height();
     for( int fei = vshift, si = 0; si < vmax; fei++, si++ ) {
+        // Mobile : chaque entrée occupe row_h lignes (ligne de texte + espace), toute la hauteur est cliquable
+        const int ey = estart + si * row_h;
         if( fei < static_cast<int>( fentries.size() ) ) {
             int ei = fentries [ fei ];
             nc_color co = ( ei == selected ?
@@ -804,10 +818,12 @@ void uilist::show( ui_adaptor &ui )
                               disabled_color )
                           );
 
-            mvwprintz( window, point( pad_left + 1, estart + si ), co, padspaces );
+            for( int gap = 0; gap < row_h; ++gap ) {
+                mvwprintz( window, point( pad_left + 1, ey + gap ), co, padspaces );
+            }
             if( entries[ei].hotkey.has_value() && entries[ei].hotkey.value() != input_event() ) {
                 const nc_color hotkey_co = ei == selected ? hilight_color : hotkey_color;
-                mvwprintz( window, point( pad_left + 1, estart + si ), entries[ ei ].enabled ? hotkey_co : co,
+                mvwprintz( window, point( pad_left + 1, ey ), entries[ ei ].enabled ? hotkey_co : co,
                            "%s", right_justify( entries[ei].hotkey.value().short_description(), 2 ) );
             }
             if( pad_size > 3 ) {
@@ -817,29 +833,31 @@ void uilist::show( ui_adaptor &ui )
                 // to be used.
                 const std::string &entry = ei == selected ? remove_color_tags( entries[ ei ].txt ) :
                                            entries[ ei ].txt;
-                point p( pad_left + 4, estart + si );
+                point p( pad_left + 4, ey );
                 entries[ei].drawn_rect =
-                    inclusive_rectangle<point>( p + point( -3, 0 ), p + point( -4 + pad_size, 0 ) );
+                    inclusive_rectangle<point>( p + point( -3, 0 ), p + point( -4 + pad_size, row_h - 1 ) );
                 trim_and_print( window, p, entry_space, co, _color_error, "%s", entry );
 
                 if( max_column_len && !entries[ ei ].ctxt.empty() ) {
                     const std::string &centry = ei == selected ? remove_color_tags( entries[ ei ].ctxt ) :
                                                 entries[ ei ].ctxt;
-                    trim_and_print( window, point( getmaxx( window ) - max_column_len - 2, estart + si ),
+                    trim_and_print( window, point( getmaxx( window ) - max_column_len - 2, ey ),
                                     max_column_len, co, _color_error, "%s", centry );
                 }
             }
             mvwzstr menu_entry_extra_text = entries[ei].extratxt;
             if( !menu_entry_extra_text.txt.empty() ) {
-                mvwprintz( window, point( pad_left + 1 + menu_entry_extra_text.left, estart + si ),
+                mvwprintz( window, point( pad_left + 1 + menu_entry_extra_text.left, ey ),
                            menu_entry_extra_text.color, menu_entry_extra_text.txt );
             }
             if( menu_entry_extra_text.sym != 0 ) {
-                mvwputch( window, point( pad_left + 1 + menu_entry_extra_text.left, estart + si ),
+                mvwputch( window, point( pad_left + 1 + menu_entry_extra_text.left, ey ),
                           menu_entry_extra_text.color, menu_entry_extra_text.sym );
             }
         } else {
-            mvwprintz( window, point( pad_left + 1, estart + si ), c_light_gray, padspaces );
+            for( int gap = 0; gap < row_h; ++gap ) {
+                mvwprintz( window, point( pad_left + 1, ey + gap ), c_light_gray, padspaces );
+            }
         }
     }
 

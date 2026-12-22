@@ -3033,6 +3033,16 @@ void options_manager::add_options_android()
                                         to_translation( "Android Gestures Options" ),
                                         to_translation( "Options regarding Android gestures." ) ),
     [&]( const std::string & page_id ) {
+        add( "ANDROID_MENU_ROW_GAP", page_id, to_translation( "Menu row spacing" ),
+             to_translation( "Empty lines added under each menu entry so it is easier to tap.  0 = like on PC." ),
+             0, 2, 1
+           );
+
+        add( "ANDROID_MENU_DRAG_SCROLL", page_id, to_translation( "Scroll menus by dragging" ),
+             to_translation( "If true, dragging a finger up or down in a menu scrolls it, following the finger, instead of acting as a single swipe." ),
+             true
+           );
+
         add( "ANDROID_ACTION_BAR", page_id, to_translation( "Named action bar" ),
              to_translation( "If true, the shortcut bar shows action names instead of keys, and in-game it becomes a full-width action bar whose buttons change with the situation (pick up, stairs, butcher, fire, reload...)." ),
              true
