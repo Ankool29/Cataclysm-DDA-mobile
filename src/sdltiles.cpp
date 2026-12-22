@@ -2399,6 +2399,43 @@ bool android_ui_french()
     return android_ui_is_french();
 }
 
+static bool use_android_action_bar();
+
+// Mobile : texte affiché sur un bouton (nom de l'action, sinon la touche)
+static std::string shortcut_display_text( const input_event &event )
+{
+    std::string text = event.text;
+    const int key = event.get_first_input();
+    if( ( text.empty() || text == " " ) && use_android_action_bar() ) {
+        std::string name = touch_input_context.get_action_name(
+                               touch_input_context.input_to_action( event ) );
+        if( name == "ERROR" || name.empty() ) {
+            name = touch_input_context.get_action_name_for_manual_key( key );
+        }
+        if( name != "ERROR" && name != "none" && !name.empty() ) {
+            text = remove_color_tags( name );
+        }
+    }
+    if( text.empty() || text == " " ) {
+        text = inp_mngr.get_keyname( key, event.type );
+    }
+    return text;
+}
+
+// Mobile : taille de texte qui fait tenir une étiquette dans un bouton
+static float shortcut_fit_scale( const std::string &text, float width, float height )
+{
+    const std::vector<std::string> lines = split_shortcut_label( text );
+    int w = 1;
+    for( const std::string &l : lines ) {
+        w = std::max( w, utf8_width( l ) );
+    }
+    float sc = std::floor( 0.75f * ( height / font->height ) );
+    sc = std::min( sc, 0.85f * ( width / ( font->width * w ) ) );
+    sc = std::min( sc, 0.8f * ( height / ( font->height * lines.size() ) ) );
+    return sc;
+}
+
 static bool use_android_action_bar()
 {
     return get_option<bool>( "ANDROID_ACTION_BAR" );
@@ -2561,6 +2598,14 @@ void draw_quick_shortcuts()
     input_event *hovered_quick_shortcut = get_quick_shortcut_under_finger();
     SDL_Rect rect;
     bool hovered, show_hint;
+    // Mobile : même taille de texte pour tous les boutons (la plus petite qui tient partout)
+    float uniform_scale = -1.0f;
+    if( use_android_action_bar() ) {
+        for( const input_event &e : qsl ) {
+            const float sc = shortcut_fit_scale( shortcut_display_text( e ), width, height );
+            uniform_scale = uniform_scale < 0 ? sc : std::min( uniform_scale, sc );
+        }
+    }
     int i = 0;
     for( std::list<input_event>::iterator it = qsl.begin(); it != qsl.end(); ++it ) {
         if( ( i + 1 ) * width > WindowWidth * get_option<int>( "ANDROID_SHORTCUT_SCREEN_PERCENTAGE" ) *
@@ -2568,32 +2613,13 @@ void draw_quick_shortcuts()
             continue;
         }
         input_event &event = *it;
-        std::string text = event.text;
-        int key = event.get_first_input();
-        float default_text_scale = std::floor( 0.75f * ( height /
-                                               font->height ) ); // default for single character strings
-        float text_scale = default_text_scale;
-        if( ( text.empty() || text == " " ) && use_android_action_bar() ) {
-            // Mobile : afficher le nom de l'action plutôt que la touche
-            std::string name = touch_input_context.get_action_name(
-                                   touch_input_context.input_to_action( event ) );
-            if( name == "ERROR" || name.empty() ) {
-                name = touch_input_context.get_action_name_for_manual_key( key );
-            }
-            if( name != "ERROR" && name != "none" && !name.empty() ) {
-                text = remove_color_tags( name );
-            }
-        }
-        if( text.empty() || text == " " ) {
-            text = inp_mngr.get_keyname( key, event.type );
-        }
+        // Mobile : nom de l'action plutôt que la touche, taille de texte commune
+        const std::string text = shortcut_display_text( event );
+        const int key = event.get_first_input();
         const std::vector<std::string> label_lines = split_shortcut_label( text );
-        int label_width = 1;
-        for( const std::string &l : label_lines ) {
-            label_width = std::max( label_width, utf8_width( l ) );
-        }
-        text_scale = std::min( text_scale, 0.85f * ( width / ( font->width * label_width ) ) );
-        text_scale = std::min( text_scale, 0.8f * ( height / ( font->height * label_lines.size() ) ) );
+        const float default_text_scale = std::floor( 0.75f * ( height / font->height ) );
+        float text_scale = uniform_scale > 0 ? uniform_scale :
+                           shortcut_fit_scale( text, width, height );
         hovered = is_quick_shortcut_touch && hovered_quick_shortcut == &event;
         show_hint = hovered &&
                     SDL_GetTicks() - finger_down_time > static_cast<uint32_t>
@@ -3318,11 +3344,10 @@ static void CheckMessages()
                         break;
                     // SDL sends a window size changed event whenever the screen rotates orientation
                     case SDL_WINDOWEVENT_SIZE_CHANGED:
-                        WindowWidth = ev.window.data1;
-                        WindowHeight = ev.window.data2;
-                        SDL_Delay( 500 );
+                        // Mobile : redimensionne vraiment le terminal et l'interface du jeu
+                        // (avant, seule la fenêtre changeait : en portrait le jeu restait sur 24 lignes)
+                        resize_dims = point( ev.window.data1, ev.window.data2 );
                         SDL_GetWindowSurface( window.get() );
-                        refresh_display();
                         needupdate = true;
                         break;
 #else
