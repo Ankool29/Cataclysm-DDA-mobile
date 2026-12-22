@@ -1930,15 +1930,29 @@ bool handle_resize( int w, int h )
     WindowHeight = h;
     // A minimal window size is set during initialization, but some platforms ignore
     // the minimum size so we clamp the terminal size here for extra safety.
-    TERMINAL_WIDTH = std::max( WindowWidth / fontwidth / scaling_factor, EVEN_MINIMUM_TERM_WIDTH );
-    int usable_height = WindowHeight;
 #if defined(__ANDROID__)
-    // Mobile : en portrait, le terminal s'arrête au-dessus des boutons (pas de bandes noires)
-    if( android_is_portrait() && quick_shortcuts_enabled ) {
-        usable_height -= static_cast<int>( android_shortcut_bar_height() );
+    {
+        // Mobile : sur Android le terminal est un nombre de cases fixe, agrandi pour remplir
+        // l'écran. On choisit les colonnes (80 en portrait = le minimum du jeu, donc le plus
+        // gros texte possible ; réglage du joueur en paysage), puis autant de lignes qu'il
+        // en faut pour remplir la hauteur sans déformer les caractères.
+        int usable_height = WindowHeight;
+        if( android_is_portrait() && quick_shortcuts_enabled ) {
+            usable_height -= static_cast<int>( android_shortcut_bar_height() );
+        }
+        int cols = EVEN_MINIMUM_TERM_WIDTH;
+        if( !android_is_portrait() ) {
+            cols = std::max( get_option<int>( "TERMINAL_X" ) / scaling_factor, EVEN_MINIMUM_TERM_WIDTH );
+        }
+        const float cell_w = static_cast<float>( WindowWidth ) / cols;
+        const float cell_h = cell_w * fontheight / std::max( 1, fontwidth );
+        TERMINAL_WIDTH = cols;
+        TERMINAL_HEIGHT = std::max( static_cast<int>( usable_height / cell_h ), EVEN_MINIMUM_TERM_HEIGHT );
     }
+#else
+    TERMINAL_WIDTH = std::max( WindowWidth / fontwidth / scaling_factor, EVEN_MINIMUM_TERM_WIDTH );
+    TERMINAL_HEIGHT = std::max( WindowHeight / fontheight / scaling_factor, EVEN_MINIMUM_TERM_HEIGHT );
 #endif
-    TERMINAL_HEIGHT = std::max( usable_height / fontheight / scaling_factor, EVEN_MINIMUM_TERM_HEIGHT );
     need_invalidate_framebuffers = true;
     catacurses::stdscr = catacurses::newwin( TERMINAL_HEIGHT, TERMINAL_WIDTH, point_zero );
     throwErrorIf( !SetupRenderTarget(), "SetupRenderTarget failed" );
