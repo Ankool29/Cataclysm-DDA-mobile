@@ -41,7 +41,7 @@
                   android:label="@string/app_name"
                   android:launchMode="singleInstance"
                   android:keepScreenOn="true"
-                  android:screenOrientation="userLandscape"
+                  android:screenOrientation="fullUser"
                   android:configChanges="keyboardHidden|keyboard|orientation|screenSize|navigation"
                   android:exported="true"
                   >
@@ -54,7 +54,7 @@
                   android:label="@string/app_name"
                   android:launchMode="singleInstance"
                   android:keepScreenOn="true"
-                  android:screenOrientation="userLandscape"
+                  android:screenOrientation="fullUser"
                   android:configChanges="keyboardHidden|keyboard|orientation|screenSize|navigation"
                   >
         </activity>

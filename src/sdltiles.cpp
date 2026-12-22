@@ -280,7 +280,9 @@ static void WinCreate()
 #endif
 #if defined(__ANDROID__)
     // Without this, the game only displays in the top-left 1/4 of the window.
-    window_flags = SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_MAXIMIZED;
+    // Mobile : fenêtre redimensionnable + toutes orientations, pour pouvoir jouer en portrait
+    window_flags = SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_RESIZABLE;
+    SDL_SetHint( SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight Portrait" );
 #endif
 
     int display = std::stoi( get_option<std::string>( "DISPLAY" ) );
