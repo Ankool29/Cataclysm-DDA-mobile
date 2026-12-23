@@ -314,7 +314,12 @@ input_context game::get_player_input( std::string &action )
         wPrint.wtype = weather.weather_id;
         wPrint.vdrops.clear();
 
+#if defined(__ANDROID__)
+        // Mobile : pluie et neige redessinent tout l'écran, 3 images par seconde suffisent
+        ctxt.set_timeout( bWeatherEffect && get_option<bool>( "ANIMATION_RAIN" ) ? 330 : 125 );
+#else
         ctxt.set_timeout( 125 );
+#endif
 
         shared_ptr_fast<game::draw_callback_t> animation_cb =
         make_shared_fast<game::draw_callback_t>( [&]() {
@@ -387,10 +392,14 @@ input_context game::get_player_input( std::string &action )
                 }
             }
 
+#if !defined(__ANDROID__)
+            // Mobile : ceci redessinait tout l'écran 8 fois par seconde au repos (chauffe), même
+            // mini-carte cachée. Elle est mise à jour à chaque action, sans clignotement.
             if( pixel_minimap_option ) {
                 // TODO: more granular control to only redraw pixel minimap
                 invalidate_main_ui_adaptor();
             }
+#endif
 
             std::unique_ptr<static_popup> deathcam_msg_popup;
             if( uquit == QUIT_WATCH ) {

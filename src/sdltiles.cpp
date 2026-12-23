@@ -19,6 +19,8 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <condition_variable>
+#include <mutex>
 #include <set>
 #include <stack>
 #include <stdexcept>
@@ -180,13 +182,32 @@ static void ClearScreen()
 // Mobile : SDL 2.30 rapporte la position du doigt à la taille du tampon de rendu actif au lieu
 // de celle de la fenêtre (SDL_RendererEventWatch), donc les tapes tombaient à côté. On remet
 // l'événement brut directement dans la file, avant que le moteur de rendu ne le modifie.
+// Sert aussi de réveil : voir android_wait_for_input.
+static std::mutex android_wake_mutex;
+static std::condition_variable android_wake_cv;
+static bool android_wake_pending = false;
+
+static void android_wake()
+{
+    {
+        const std::lock_guard<std::mutex> lock( android_wake_mutex );
+        android_wake_pending = true;
+    }
+    android_wake_cv.notify_one();
+}
+
 static int SDLCALL android_raw_touch_filter( void *, SDL_Event *event )
 {
     if( event->type == SDL_FINGERDOWN || event->type == SDL_FINGERUP ||
         event->type == SDL_FINGERMOTION ) {
         SDL_Event raw = *event;
         SDL_PeepEvents( &raw, 1, SDL_ADDEVENT, SDL_FIRSTEVENT, SDL_LASTEVENT );
+        android_wake();
         return 0;
+    }
+    // SDL s'envoie ce marqueur à chaque lecture de la file : ce n'est pas un vrai événement
+    if( event->type != SDL_POLLSENTINEL ) {
+        android_wake();
     }
     return 1;
 }
@@ -314,6 +335,8 @@ static void WinCreate()
     // Without this, the game only displays in the top-left 1/4 of the window.
     // Mobile : jeu verrouillé en paysage (les deux sens), texte bien plus gros qu'en portrait
     window_flags = SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_RESIZABLE;
+    // Mobile : ne pas garder l'accéléromètre allumé, le jeu ne s'en sert pas
+    SDL_SetHint( SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0" );
     SDL_SetHint( SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight" );
 #endif
 
@@ -3113,12 +3136,26 @@ static void android_wait_for_input( uint32_t max_ms )
                       ac_back_down_time > 0;
     if( busy ) {
         // Toucher en cours, tape en attente ou affichage différé : rester réactif
-        SDL_Delay( 1 );
+        SDL_Delay( 4 );
         return;
     }
-    // Dort jusqu'au prochain événement (toucher, clavier, système), réveil au plus tard après max_ms
-    SDL_WaitEventTimeout( nullptr, static_cast<int>( std::max<uint32_t>( 1, std::min<uint32_t>( max_ms,
-                          100 ) ) ) );
+    // Dort jusqu'au prochain événement (toucher, clavier, système), réveil au plus tard après max_ms.
+    // Pas de SDL_WaitEventTimeout : sur Android il scrute la file toutes les millisecondes, donc
+    // le processeur ne s'endort jamais. Ici c'est le filtre d'événements qui nous réveille.
+    if( SDL_HasEvents( SDL_FIRSTEVENT, SDL_POLLSENTINEL - 1 ) ) {
+        return;
+    }
+    std::unique_lock<std::mutex> lock( android_wake_mutex );
+    const bool woken = android_wake_cv.wait_for( lock,
+                       std::chrono::milliseconds( std::clamp<uint32_t>( max_ms, 1, 100 ) ),
+    []() {
+        return android_wake_pending;
+    } );
+    android_wake_pending = false;
+    lock.unlock();
+    if( woken ) {
+        SDL_Delay( 1 ); // le temps que l'événement annoncé arrive dans la file
+    }
 }
 #endif
 
